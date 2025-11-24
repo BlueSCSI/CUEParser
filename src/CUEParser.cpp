@@ -2,6 +2,7 @@
  * Simple CUE sheet parser suitable for embedded systems.
  *
  * Copyright (c) 2023 Rabbit Hole Computing
+ * Copyright (c) 2025 Eric Helgeson (BlueSCSI)
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the “Software”), to
@@ -158,8 +159,15 @@ const CUETrackInfo *CUEParser::next_track(uint64_t prev_file_size)
         }
 
         // Advance file position by any stored pregap
-        uint32_t stored_pregap = m_track_info.data_start - (m_track_info.track_start + m_track_info.unstored_pregap_length);
-        m_track_info.file_offset += (uint64_t)stored_pregap * m_track_info.sector_length;
+        // Calculate total gap between INDEX 00 and INDEX 01 (or track start and data start)
+        uint32_t total_gap = m_track_info.data_start - m_track_info.track_start;
+        // Only the portion of the gap beyond unstored pregap is actually stored in the file
+        if (total_gap > m_track_info.unstored_pregap_length)
+        {
+            uint32_t stored_pregap = total_gap - m_track_info.unstored_pregap_length;
+            m_track_info.file_offset += (uint64_t)stored_pregap * m_track_info.sector_length;
+        }
+        // else: The INDEX 00→01 gap is covered by the unstored pregap, no file advancement needed
 
         return &m_track_info;
     }

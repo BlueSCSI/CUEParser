@@ -379,9 +379,112 @@ FILE "00000000000000000000000000000000000000000000000000000000000000000000000000
     return status;
 }
 
+bool test_pregap_with_index00()
+{
+    bool status = true;
+
+    // Test case 1: Track with BOTH PREGAP and INDEX 00 where stored gap < unstored pregap
+    // This is the Descent II scenario that caused the buffer overflow
+    const char *cue_sheet1 = R"(
+FILE "Descent_II.bin" BINARY
+  TRACK 01 MODE1/2352
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    PREGAP 00:02:00
+    INDEX 00 29:09:48
+    INDEX 01 29:10:48
+  TRACK 03 AUDIO
+    INDEX 00 29:50:19
+    INDEX 01 29:52:19
+    )";
+
+    CUEParser parser1(cue_sheet1);
+    COMMENT("test_pregap_with_index00()");
+    COMMENT("Test TRACK 01 (data)");
+    const CUETrackInfo *track = parser1.next_track();
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 1);
+        TEST(track->track_mode == CUETrack_MODE1_2352);
+        TEST(track->file_offset == 0);
+    }
+
+    COMMENT("Test TRACK 02 (PREGAP + INDEX 00, stored < unstored)");
+    track = parser1.next_track();
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 2);
+        TEST(track->track_mode == CUETrack_AUDIO);
+        TEST(track->unstored_pregap_length == 150); // 00:02:00 = 2*75 frames
+        // INDEX 00 at 29:09:48 = (29*60 + 9)*75 + 48 = 131223
+        // INDEX 01 at 29:10:48 = (29*60 + 10)*75 + 48 = 131298
+        // Stored gap = 75 frames, unstored = 150 frames
+        // Since stored < unstored, file_offset should not advance (gap is virtual)
+        TEST(track->track_start == 131223);
+        TEST(track->data_start == 131298);
+        // File offset should be reasonable (not overflowed)
+        TEST(track->file_offset < 1000000000); // Must be less than 1GB (sanity check)
+        // Actual expected offset: track1 size = 131223 * 2352 bytes
+        uint64_t expected_offset = (uint64_t)131223 * 2352;
+        TEST(track->file_offset == expected_offset);
+    }
+
+    COMMENT("Test TRACK 03 (INDEX 00 only, no PREGAP command)");
+    track = parser1.next_track();
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 3);
+        TEST(track->track_mode == CUETrack_AUDIO);
+        TEST(track->unstored_pregap_length == 0);
+        // This track has 2-second stored pregap (150 frames)
+        // INDEX 00 at 29:50:19 = (29*60 + 50)*75 + 19 = 134269
+        // INDEX 01 at 29:52:19 = (29*60 + 52)*75 + 19 = 134419
+        TEST(track->track_start == 134419); // cumulative_offset adds 150 from track 2
+        TEST(track->data_start == 134569); // 134419 + 150
+        TEST(track->file_offset < 1000000000); // Sanity check
+    }
+
+    // Test case 2: Track with BOTH PREGAP and INDEX 00 where stored gap > unstored pregap
+    const char *cue_sheet2 = R"(
+FILE "test.bin" BINARY
+  TRACK 01 MODE1/2048
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    PREGAP 00:01:00
+    INDEX 00 05:00:00
+    INDEX 01 05:03:00
+    )";
+
+    CUEParser parser2(cue_sheet2);
+    COMMENT("Test TRACK 02 (PREGAP + INDEX 00, stored > unstored)");
+    track = parser2.next_track(); // Track 1
+    TEST(track != NULL);
+
+    track = parser2.next_track(); // Track 2
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 2);
+        TEST(track->track_mode == CUETrack_AUDIO);
+        TEST(track->unstored_pregap_length == 75); // 00:01:00 = 75 frames
+        // INDEX 00 at 05:00:00 = 5*60*75 = 22500
+        // INDEX 01 at 05:03:00 = 5*60*75 + 3*75 = 22725
+        // Stored gap = 225 frames, unstored = 75 frames
+        // File should advance by (225 - 75) = 150 frames
+        uint32_t stored_gap = 225 - 75; // 150 frames
+        uint64_t expected_offset = (uint64_t)22500 * 2048 + (uint64_t)stored_gap * 2352;
+        TEST(track->file_offset == expected_offset);
+    }
+
+    return status;
+}
+
 int main()
 {
-    if (test_basics() && test_datatracks() && test_datatrackpregap() && test_multifile() && test_dot_slash_removal() && test_long_filename())
+    if (test_basics() && test_datatracks() && test_datatrackpregap() && test_multifile() && test_dot_slash_removal() && test_long_filename() && test_pregap_with_index00())
     {
         return 0;
     }
