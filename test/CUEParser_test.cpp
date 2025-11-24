@@ -482,9 +482,125 @@ FILE "test.bin" BINARY
     return status;
 }
 
+bool test_nonmonotonic_times()
+{
+    bool status = true;
+
+    // Test case: Track times that go backwards (malformed CUE)
+    // This should not cause underflow at line 157
+    const char *cue_sheet = R"(
+FILE "test.bin" BINARY
+  TRACK 01 AUDIO
+    INDEX 01 10:00:00
+  TRACK 02 AUDIO
+    INDEX 01 05:00:00
+  TRACK 03 AUDIO
+    INDEX 01 15:00:00
+    )";
+
+    CUEParser parser(cue_sheet);
+    COMMENT("test_nonmonotonic_times()");
+    COMMENT("Test TRACK 01 (normal)");
+    const CUETrackInfo *track = parser.next_track();
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 1);
+        TEST(track->file_offset == 0);
+        // 10:00:00 = 10*60*75 = 45000 frames
+        TEST(track->data_start == 45000);
+    }
+
+    COMMENT("Test TRACK 02 (goes backwards - should not underflow)");
+    track = parser.next_track();
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 2);
+        // 05:00:00 = 5*60*75 = 22500 frames (earlier than track 1!)
+        TEST(track->data_start == 22500);
+        // File offset should not have advanced (protected by line 157 fix)
+        // It should remain at 0 since track 1 started at offset 0
+        TEST(track->file_offset == 0);
+        // Sanity check: no overflow
+        TEST(track->file_offset < 1000000000);
+    }
+
+    COMMENT("Test TRACK 03 (monotonic again)");
+    track = parser.next_track();
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 3);
+        // 15:00:00 = 15*60*75 = 67500 frames
+        TEST(track->data_start == 67500);
+        // File offset should advance from track 2's position
+        // Since track 2 didn't advance, it should be at track 1 position + (67500 - 22500) * 2352
+        TEST(track->file_offset < 1000000000); // Sanity check
+    }
+
+    return status;
+}
+
+bool test_multifile_edgecases()
+{
+    bool status = true;
+
+    COMMENT("test_multifile_edgecases()");
+    COMMENT("Test multi-file with file size edge cases");
+
+    // This test verifies the line 85 fix doesn't crash
+    // We can't easily test the exact scenario without mocking file sizes,
+    // but we can verify the parser handles multi-file CUEs without overflow
+    const char *cue_sheet = R"(
+FILE "track1.bin" BINARY
+  TRACK 01 MODE1/2352
+    INDEX 01 00:00:00
+FILE "track2.bin" BINARY
+  TRACK 02 AUDIO
+    INDEX 01 00:00:00
+FILE "track3.bin" BINARY
+  TRACK 03 AUDIO
+    INDEX 01 00:00:00
+    )";
+
+    CUEParser parser(cue_sheet);
+
+    // Parse with various file sizes (including 0)
+    const CUETrackInfo *track = parser.next_track(0);
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 1);
+        TEST(track->file_index == 1);
+        TEST(strcmp(track->filename, "track1.bin") == 0);
+    }
+
+    track = parser.next_track(0); // Zero file size
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 2);
+        TEST(track->file_index == 2);
+        TEST(strcmp(track->filename, "track2.bin") == 0);
+        // Should not crash or overflow with zero prev_file_size
+    }
+
+    track = parser.next_track(100); // Small file size
+    TEST(track != NULL);
+    if (track)
+    {
+        TEST(track->track_number == 3);
+        TEST(track->file_index == 3);
+        TEST(strcmp(track->filename, "track3.bin") == 0);
+    }
+
+    return status;
+}
+
 int main()
 {
-    if (test_basics() && test_datatracks() && test_datatrackpregap() && test_multifile() && test_dot_slash_removal() && test_long_filename() && test_pregap_with_index00())
+    if (test_basics() && test_datatracks() && test_datatrackpregap() && test_multifile() && test_dot_slash_removal() && test_long_filename() && test_pregap_with_index00() && test_nonmonotonic_times() && test_multifile_edgecases())
     {
         return 0;
     }

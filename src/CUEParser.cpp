@@ -83,8 +83,13 @@ const CUETrackInfo *CUEParser::next_track(uint64_t prev_file_size)
             if (m_track_info.file_index > 0)
             {
                 // Take into account the length of last track in previous file.
-                uint32_t last_track_blocks = (prev_file_size - m_track_info.file_offset) / m_track_info.sector_length;
-                m_track_info.file_start = m_track_info.data_start + last_track_blocks;
+                // Only calculate if file size is larger than current offset (prevents underflow)
+                if (prev_file_size > m_track_info.file_offset)
+                {
+                    uint32_t last_track_blocks = (prev_file_size - m_track_info.file_offset) / m_track_info.sector_length;
+                    m_track_info.file_start = m_track_info.data_start + last_track_blocks;
+                }
+                // else: File boundary inconsistent, skip adjustment
             }
 
             const char *p = read_quoted(m_parse_pos + 5, m_track_info.filename, sizeof(m_track_info.filename));
@@ -155,7 +160,12 @@ const CUETrackInfo *CUEParser::next_track(uint64_t prev_file_size)
         if (!got_file)
         {
             // Advance file position by the length of previous track
-            m_track_info.file_offset += (uint64_t)(m_track_info.track_start - (prev_track_start + m_track_info.cumulative_offset)) * prev_sector_length;
+            // Only advance if track_start is after the previous position (prevents underflow)
+            if (m_track_info.track_start >= (prev_track_start + m_track_info.cumulative_offset))
+            {
+                m_track_info.file_offset += (uint64_t)(m_track_info.track_start - (prev_track_start + m_track_info.cumulative_offset)) * prev_sector_length;
+            }
+            // else: Tracks not monotonic, skip file offset advancement
         }
 
         // Advance file position by any stored pregap
